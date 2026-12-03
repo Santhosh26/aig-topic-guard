@@ -150,7 +150,7 @@ npm run deploy                                 # or: npm run deploy:staging
 GUARD_URL=https://aig-topic-guard.<subdomain>.workers.dev ADMIN_TOKEN=… npm run smoke
 ```
 
-The CI workflow (`.github/workflows/ci.yml`) runs the typecheck and tests on every push and PR. On `main` it deploys to staging and runs the smoke test. Production deploys are started manually. It needs these secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `STAGING_ADMIN_TOKEN`, plus the variable `STAGING_URL`.
+CI is defined twice: `.gitlab-ci.yml` (GitLab, the primary remote) and `.github/workflows/ci.yml` (GitHub). Each the typecheck and tests on every push and PR. On `main` it deploys to staging and runs the smoke test. Production deploys are started manually. It needs these secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `STAGING_ADMIN_TOKEN`, plus the variable `STAGING_URL`.
 
 ### Production notes
 

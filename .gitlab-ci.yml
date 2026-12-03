@@ -1,0 +1,33 @@
+stages: [test, deploy]
+
+default:
+  image: node:22
+  cache:
+    key: { files: [package-lock.json] }
+    paths: [.npm/]
+  before_script:
+    - npm ci --cache .npm --prefer-offline
+
+test:
+  stage: test
+  script:
+    - npm run typecheck
+    - npm test
+
+# Needs CI/CD variables: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (masked, protected).
+deploy-staging:
+  stage: deploy
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CLOUDFLARE_API_TOKEN
+  script:
+    - npx wrangler deploy --env staging
+    - 'if [ -n "$STAGING_URL" ]; then GUARD_URL="$STAGING_URL" ADMIN_TOKEN="$STAGING_ADMIN_TOKEN" node scripts/smoke.mjs; fi'
+
+deploy-production:
+  stage: deploy
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CLOUDFLARE_API_TOKEN
+      when: manual
+  script:
+    - npx wrangler deploy
+    - 'if [ -n "$PROD_ADMIN_TOKEN" ]; then GUARD_URL=https://topic-guard.ksanthoshkumar.com ADMIN_TOKEN="$PROD_ADMIN_TOKEN" node scripts/smoke.mjs; fi'
