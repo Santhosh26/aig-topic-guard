@@ -63,8 +63,13 @@
             <h1>Custom topics</h1>
             <p class="muted">Describe what the user is trying to do. A Llama 3.1 8B judge scores every prompt and response against these.</p>
           </div>
-          <button class="btn primary" id="topic-new" type="button">Add topic</button>
+          <div class="head-actions">
+            <label class="switch"><input type="checkbox" id="judge-enabled"> <span>Topic judge enabled</span></label>
+            <button class="btn primary" id="topic-new" type="button">Add topic</button>
+          </div>
         </header>
+        <p class="notice" id="judge-off" role="status" hidden>The topic judge is off. Topics below are saved but <strong>not enforced</strong>; no judge calls are made.</p>
+        <p class="notice" id="all-off" role="alert" hidden>Both the topic judge and Llama Guard are off. Requests pass through unchecked.</p>
 
         <form id="topic-form" class="editor" hidden>
           <h2 id="topic-form-title">New topic</h2>

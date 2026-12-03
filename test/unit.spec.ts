@@ -173,6 +173,21 @@ describe("classify", () => {
     expect(ai.calls).toHaveLength(2);
   });
 
+  it("skips the judge when it is disabled but still runs Llama Guard", async () => {
+    const ai = fakeAi();
+    const cfg = snapshot([topic("competitors")], { judge: { enabled: false } });
+    const r = await classify(cfg, { direction: "prompt", text: "How do you compare to Akamai?" }, { ai, guardModel: "llama-guard", judgeModel: "judge" });
+    expect(r.topics).toBeNull();
+    expect(r.llamaGuard?.safe).toBe(true);
+    expect(ai.calls.map((c) => c.model)).toEqual(["llama-guard"]);
+    expect(decide(cfg, "prompt", r).action).toBe("allow");
+
+    // Both off: no model calls at all.
+    const off = snapshot([topic("competitors")], { judge: { enabled: false }, llamaGuard: { ...cfg.settings.llamaGuard, enabled: false } });
+    await classify(off, { direction: "prompt", text: "akamai?" }, { ai, guardModel: "llama-guard", judgeModel: "judge" });
+    expect(ai.calls).toHaveLength(1);
+  });
+
   it("sends the exchange to Llama Guard for responses", async () => {
     const ai = fakeAi();
     await classify(snapshot([]), { direction: "response", text: "answer", promptContext: "question" }, { ai, guardModel: "llama-guard", judgeModel: "judge" });
@@ -218,6 +233,10 @@ describe("config validation", () => {
     expect(s.llamaGuard.categories.S6).toEqual({ prompt: "block", response: "flag" });
     expect(() => mergeSettings(defaultSettings(), { llamaGuard: { categories: { S99: {} } } })).toThrow(/unknown/);
     expect(() => mergeSettings(defaultSettings(), { gatewayId: "../../evil" })).toThrow(/gatewayId/);
+    expect(defaultSettings().judge.enabled).toBe(true);
+    expect(mergeSettings(defaultSettings(), { judge: { enabled: false } }).judge.enabled).toBe(false);
+    expect(() => mergeSettings(defaultSettings(), { judge: { enabled: "no" } })).toThrow(/judge.enabled/);
+    expect(() => mergeSettings(defaultSettings(), { judge: true })).toThrow(/judge must be an object/);
   });
 });
 

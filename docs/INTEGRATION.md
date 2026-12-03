@@ -76,6 +76,7 @@ curl -s -X PATCH $GUARD/api/tenants/acme-chat/settings \
 | `checkResponses` | `true` | Classify non-streaming responses as well |
 | `inspectScope` | `last_user` | `all_user` also checks earlier user turns, at the cost of more tokens and latency |
 | `llamaGuard.enabled` | `true` | Turn this off if the target gateway already runs AI Gateway Guardrails, so S1–S14 isn't checked twice |
+| `judge.enabled` | `true` | Master switch for the custom-topic judge. When `false`, topics are kept but not evaluated and no judge calls are made (a kill switch, or Llama Guard-only mode). If both classifiers are off, traffic passes through unchecked. |
 | `llamaGuard.categories` | S1, S3, S4, S9, S11 block; others flag | Per category: `{ "prompt": "block", "response": "flag" }` |
 | `maxCheckChars` | 8000 | Longer text is clipped: head and tail are kept |
 | `cacheTtlSeconds` | 300 | Reuse the verdict for identical text. Invalidated on any config change. |

@@ -29,6 +29,7 @@ export function defaultSettings(name = ""): Settings {
     checkResponses: true,
     inspectScope: "last_user",
     llamaGuard: { enabled: true, categories },
+    judge: { enabled: true },
     maxCheckChars: 8000,
     cacheTtlSeconds: 300,
     logSnippets: false,
@@ -125,6 +126,13 @@ export function mergeSettings(current: Settings, patch: unknown): Settings {
     const n = Number(p.cacheTtlSeconds);
     if (!Number.isInteger(n) || n < 0 || n > 86_400) throw new ValidationError("cacheTtlSeconds must be 0-86400");
     s.cacheTtlSeconds = n;
+  }
+  if (p.judge !== undefined) {
+    if (!isObj(p.judge)) throw new ValidationError("judge must be an object");
+    if (p.judge.enabled !== undefined) {
+      if (typeof p.judge.enabled !== "boolean") throw new ValidationError("judge.enabled must be a boolean");
+      s.judge.enabled = p.judge.enabled;
+    }
   }
   if (p.llamaGuard !== undefined) {
     if (!isObj(p.llamaGuard)) throw new ValidationError("llamaGuard must be an object");

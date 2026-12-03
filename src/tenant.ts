@@ -84,6 +84,8 @@ export class TenantConfig extends DurableObject<Env> {
         enabled: saved.llamaGuard?.enabled ?? defaults.llamaGuard.enabled,
         categories: { ...defaults.llamaGuard.categories, ...(saved.llamaGuard?.categories ?? {}) },
       },
+      // Tenants created before the judge toggle existed keep the judge on.
+      judge: { enabled: saved.judge?.enabled ?? defaults.judge.enabled },
     };
   }
 

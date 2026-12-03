@@ -128,6 +128,7 @@ async function sha256(s: string): Promise<string> {
 }
 
 function activeTopics(cfg: TenantConfigSnapshot, direction: Direction): Topic[] {
+  if (cfg.settings.judge?.enabled === false) return [];
   return cfg.topics.filter(
     (t) => t.enabled && (direction === "prompt" ? t.promptAction : t.responseAction) !== "ignore",
   );

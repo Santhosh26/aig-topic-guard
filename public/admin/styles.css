@@ -145,6 +145,10 @@ details summary { cursor: pointer; color: var(--text-2); }
 .stats dd { margin: 0; font-weight: 650; font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 
 /* Key reveal */
+.head-actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.notice { background: var(--flag-soft); color: oklch(38% 0.09 70); border: 1px solid oklch(85% 0.08 85); border-radius: 6px; padding: 0.6rem 0.85rem; margin: 0 0 1rem; }
+.table-wrap.dimmed tbody { opacity: 0.55; }
+#all-off { background: var(--block-soft); color: var(--block); border-color: transparent; }
 .reveal { background: var(--accent-soft); border: 1px solid oklch(85% 0.07 60); border-radius: var(--radius); padding: 1rem 1.25rem; margin-bottom: 1.25rem; display: grid; gap: 0.5rem; }
 .reveal .keyline { display: flex; gap: 0.5rem; align-items: center; }
 .reveal code { flex: 1; background: var(--panel); padding: 0.45rem 0.6rem; overflow-x: auto; white-space: nowrap; }

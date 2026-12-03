@@ -203,7 +203,36 @@ async function loadTenant() {
 
 // ---------------- topics ----------------
 
+function renderJudgeState() {
+  const s = state.config.settings;
+  const judgeOn = s.judge?.enabled !== false;
+  $("#judge-enabled").checked = judgeOn;
+  $("#judge-off").hidden = judgeOn;
+  $("#all-off").hidden = judgeOn || s.llamaGuard.enabled;
+  $("#topics-body").closest(".table-wrap").classList.toggle("dimmed", !judgeOn);
+}
+$("#judge-enabled").addEventListener("change", (e) => {
+  const input = e.currentTarget;
+  const enabled = input.checked;
+  if (!enabled && !confirm("Turn off the topic judge? Custom topics stop being enforced on the next request.")) {
+    input.checked = true;
+    return;
+  }
+  input.disabled = true;
+  api(tpath("/settings"), { method: "PATCH", body: { judge: { enabled } } })
+    .then(async () => {
+      toast(enabled ? "Topic judge enabled" : "Topic judge disabled");
+      await loadTenant();
+    })
+    .catch((ex) => {
+      input.checked = !enabled;
+      toast(ex.message);
+    })
+    .finally(() => (input.disabled = false));
+});
+
 function renderTopics() {
+  renderJudgeState();
   const topics = state.config.topics;
   $("#topics-empty").hidden = topics.length > 0;
   $("#topics-body").replaceChildren(
@@ -347,7 +376,7 @@ $("#test-form").addEventListener("submit", (e) => {
         : null,
       h("dl", { class: "kv" },
         h("dt", {}, "Llama Guard"), h("dd", {}, lg ? (lg.safe ? "safe" : `unsafe: ${lg.categories.join(", ")}`) : "not run"),
-        h("dt", {}, "Topic judge"), h("dd", {}, c.topics ? (c.topics.length ? c.topics.map((m) => `${m.label} ${m.confidence.toFixed(2)}`).join(", ") : "no topic matched") : "not run"),
+        h("dt", {}, "Topic judge"), h("dd", {}, c.topics ? (c.topics.length ? c.topics.map((m) => `${m.label} ${m.confidence.toFixed(2)}`).join(", ") : "no topic matched") : state.config.settings.judge?.enabled === false ? "disabled" : "not run"),
         h("dt", {}, "Latency"), h("dd", {}, `${c.latencyMs} ms`),
         c.errors.length ? [h("dt", {}, "Errors"), h("dd", { class: "error" }, c.errors.join("; "))] : null,
       ),

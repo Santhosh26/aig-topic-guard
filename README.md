@@ -40,6 +40,7 @@ flowchart LR
 
 - **Custom topics:** each topic has a label, a description of the user's intent, optional examples, a confidence threshold, and separate prompt and response actions (`block`, `flag` or `ignore`).
 - **Llama Guard policy:** a block/flag/ignore action per S1–S14 category, set separately for prompts and responses.
+- **Classifier switches:** turn the topic judge (`judge.enabled`) or Llama Guard (`llamaGuard.enabled`) on or off per tenant. Topics are kept while the judge is off, so turning it back on restores enforcement instantly.
 - **Response checks:** non-streaming responses are checked against their own policy. For streaming responses only the prompt is checked.
 - **Multi-tenant:** each tenant has its own topics, policy, target gateway, keys and event log, all isolated by Durable Object.
 - **Keys:** prefixed `tgk_<tenant>_…`, stored as SHA-256 hashes, shown once, and revocable instantly.

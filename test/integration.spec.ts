@@ -167,6 +167,30 @@ describe("proxy", () => {
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("response_blocked");
   });
 
+  it("stops enforcing topics when the judge is disabled, and resumes when re-enabled", async () => {
+    const ai = fakeAi();
+    const t = await makeTenant(ai);
+    const settings = `/api/tenants/${t.id}/settings`;
+    const send = () => call(ai, "/gateway/openai/chat/completions", { method: "POST", headers: { "x-guard-key": t.proxyKey }, body: chat("How do you compare to Akamai?") });
+
+    const off = await call(ai, settings, { method: "PATCH", key: t.adminKey, body: body({ judge: { enabled: false } }) });
+    expect(((await off.json()) as { judge: { enabled: boolean } }).judge.enabled).toBe(false);
+    const up = mockUpstream();
+    ai.calls.length = 0;
+    const res = await send();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-guard-action")).toBe("allow");
+    expect(up).toHaveLength(1);
+    expect(ai.calls.some((c) => c.model.includes("instruct"))).toBe(false);
+    // Topics are kept, just not evaluated.
+    const topics = (await (await call(ai, `/api/tenants/${t.id}/topics`, { key: t.adminKey })).json()) as { topics: unknown[] };
+    expect(topics.topics.length).toBeGreaterThan(0);
+
+    await call(ai, settings, { method: "PATCH", key: t.adminKey, body: body({ judge: { enabled: true } }) });
+    expect((await send()).status).toBe(403);
+    expect((await call(ai, settings, { method: "PATCH", key: t.adminKey, body: body({ judge: { enabled: "yes" } }) })).status).toBe(400);
+  });
+
   it("ignores topics whose action is ignore", async () => {
     const ai = fakeAi();
     const t = await makeTenant(ai);

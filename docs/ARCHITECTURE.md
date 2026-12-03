@@ -90,7 +90,7 @@ flowchart TD
 | Output | `safe`, or `unsafe\nS1,S10` | JSON `{"matches":[{"id":"T1","confidence":0.9}]}` |
 | Parsing | Strict first line; unknown codes dropped | Tolerant: object or string, single quotes, labels or ids; confidence clamped to 0–1 |
 | Settings | `temperature 0`, `max_tokens 32` | `temperature 0`, `json_object`, `max_tokens 40 + 20·n` |
-| Skipped when | Disabled, or every category is `ignore` for this direction | No enabled topic has a non-ignore action for this direction |
+| Skipped when | `llamaGuard.enabled = false`, or every category is `ignore` for this direction | `judge.enabled = false`, or no enabled topic has a non-ignore action for this direction |
 
 Both run with `Promise.allSettled`. One failing doesn't discard the other's result.
 

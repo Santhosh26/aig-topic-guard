@@ -59,6 +59,10 @@ export interface Settings {
     enabled: boolean;
     categories: Record<LlamaGuardCode, CategoryPolicy>;
   };
+  /** Custom-topic judge (Llama 3.1 8B). When disabled, topics are kept but not evaluated. */
+  judge: {
+    enabled: boolean;
+  };
   /** Max characters sent to the classifiers per check (head + tail are kept). */
   maxCheckChars: number;
   /** Seconds to cache identical verdicts (0 disables). */
