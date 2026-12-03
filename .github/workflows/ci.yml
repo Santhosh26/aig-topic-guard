@@ -26,7 +26,8 @@ jobs:
 
   deploy-staging:
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Opt-in: set repository variable DEPLOY_STAGING=true once the Cloudflare secrets are configured.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEPLOY_STAGING == 'true'
     runs-on: ubuntu-latest
     environment: staging
     steps:
