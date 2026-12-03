@@ -28,8 +28,13 @@ function jsonError(status: number, code: string, message: string, extra: Record<
   return new Response(JSON.stringify({ error: { message, type: "guardrail_violation", code, ...extra } }), { status, headers: h });
 }
 
-/** Merge guard verdict into cf-aig-metadata so it is searchable in AI Gateway logs. */
-export function mergeMetadata(existing: string | null, ours: Record<string, string | number | boolean>): string {
+/**
+ * Merge the guard verdict into cf-aig-metadata so it is searchable in AI Gateway logs.
+ * Client metadata always wins (apps often use all five slots for routing and billing); the single
+ * `guard` entry, e.g. "flag:competitors,S6", is added only when a slot is free. The verdict is
+ * still returned in x-guard-* response headers and recorded in the guard's own event log.
+ */
+export function mergeMetadata(existing: string | null, guard: string): string {
   let client: Record<string, unknown> = {};
   if (existing) {
     try {
@@ -39,14 +44,14 @@ export function mergeMetadata(existing: string | null, ours: Record<string, stri
       /* invalid client metadata is dropped */
     }
   }
-  const out: Record<string, unknown> = {};
-  const budget = METADATA_LIMIT - Object.keys(ours).length;
+  const out: Record<string, string | number | boolean> = {};
   for (const [k, v] of Object.entries(client)) {
-    if (Object.keys(out).length >= budget) break;
-    if (k.startsWith("cf.") || k in ours) continue;
-    if (["string", "number", "boolean"].includes(typeof v)) out[k] = v;
+    if (Object.keys(out).length >= METADATA_LIMIT) break;
+    if (k.startsWith("cf.") || k === "guard") continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
   }
-  return JSON.stringify({ ...out, ...ours });
+  if (Object.keys(out).length < METADATA_LIMIT) out.guard = guard.slice(0, 120);
+  return JSON.stringify(out);
 }
 
 function snippet(cfg: TenantConfigSnapshot, text: string): string {
@@ -74,7 +79,7 @@ export async function guardAndForward(
 
   const outHeaders = new Headers({ "x-guard-request-id": requestId });
   const passthrough = async (reason: string) => {
-    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), { guard_action: reason }));
+    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), reason));
     const res = await deps.fetch(upstream, { method: req.method, headers: fwdHeaders, body: req.body, redirect: "manual" });
     const r = new Response(res.body, res);
     outHeaders.forEach((v, k) => r.headers.set(k, v));
@@ -146,9 +151,8 @@ export async function guardAndForward(
   }
 
   // ---- forward ----
-  const meta: Record<string, string> = { guard_action: pd.action };
-  if (pd.reasons.length) meta.guard_reasons = reasonSummary(pd, 100);
-  fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), meta));
+  const verdictTag = pd.reasons.length ? `${pd.action}:${reasonSummary(pd, 100)}` : pd.action;
+  fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), verdictTag));
   const res = await deps.fetch(upstream, { method: "POST", headers: fwdHeaders, body: raw, redirect: "manual" });
 
   const resCt = res.headers.get("content-type") ?? "";
@@ -197,7 +201,7 @@ export async function guardAndForward(
   return r;
 
   async function forwardRaw(reason: string): Promise<Response> {
-    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), { guard_action: reason }));
+    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), reason));
     const res = await deps.fetch(upstream, { method: "POST", headers: fwdHeaders, body: raw, redirect: "manual" });
     const r = new Response(res.body, res);
     outHeaders.forEach((v, k) => r.headers.set(k, v));

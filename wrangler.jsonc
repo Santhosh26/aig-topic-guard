@@ -5,6 +5,9 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "topic-guard.ksanthoshkumar.com", "custom_domain": true }],
 
   // Workers AI: Llama Guard 3 8B (S1-S14) + Llama 3.1 8B judge (custom topics)
   "ai": { "binding": "AI" },
@@ -42,6 +45,9 @@
   "env": {
     "staging": {
       "name": "aig-topic-guard-staging",
+      // Staging lives on workers.dev only; it must not claim the production custom domain.
+      "routes": [],
+      "workers_dev": true,
       "ai": { "binding": "AI" },
       "assets": {
         "directory": "./public",

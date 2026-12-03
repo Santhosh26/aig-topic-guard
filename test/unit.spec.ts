@@ -222,12 +222,12 @@ describe("config validation", () => {
 });
 
 describe("metadata + keys", () => {
-  it("merges metadata within AI Gateway's 5-entry limit, dropping cf.* keys", () => {
-    const m = JSON.parse(mergeMetadata(JSON.stringify({ a: 1, b: 2, c: 3, d: 4, "cf.user_id": "x", obj: {} }), { guard_action: "flag", guard_reasons: "x" }));
-    expect(Object.keys(m)).toHaveLength(5);
-    expect(m).toMatchObject({ a: 1, b: 2, c: 3, guard_action: "flag", guard_reasons: "x" });
-    expect(m["cf.user_id"]).toBeUndefined();
-    expect(JSON.parse(mergeMetadata("not json", { guard_action: "allow" }))).toEqual({ guard_action: "allow" });
+  it("keeps client metadata first and adds one guard entry only when a slot is free", () => {
+    const full = JSON.parse(mergeMetadata(JSON.stringify({ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }), "flag:x"));
+    expect(full).toEqual({ a: 1, b: 2, c: 3, d: 4, e: 5 });
+    const m = JSON.parse(mergeMetadata(JSON.stringify({ a: 1, "cf.user_id": "x", obj: {}, guard: "spoof" }), "flag:x"));
+    expect(m).toEqual({ a: 1, guard: "flag:x" });
+    expect(JSON.parse(mergeMetadata("not json", "allow"))).toEqual({ guard: "allow" });
   });
   it("generates and parses tenant-routed keys", () => {
     const k = generateKey("acme-prod");

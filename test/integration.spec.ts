@@ -130,7 +130,7 @@ describe("proxy", () => {
     expect(up[0]!.url).toBe("https://upstream.test/v1/test-account/gw1/openai/chat/completions?x=1");
     expect(up[0]!.headers.get("x-guard-key")).toBeNull();
     expect(up[0]!.headers.get("authorization")).toBe("Bearer sk-provider");
-    expect(JSON.parse(up[0]!.headers.get("cf-aig-metadata")!)).toEqual({ user: "u1", guard_action: "allow" });
+    expect(JSON.parse(up[0]!.headers.get("cf-aig-metadata")!)).toEqual({ user: "u1", guard: "allow" });
     expect(JSON.parse(up[0]!.body).messages[0].content).toBe("What's the weather in Paris?");
   });
 
@@ -162,7 +162,7 @@ describe("proxy", () => {
     const up = mockUpstream({ choices: [{ message: { content: "Put all your savings into crypto." } }] });
     const res = await call(ai, "/gateway/openai/chat/completions", { method: "POST", headers: { "x-guard-key": t.proxyKey }, body: chat("Where should I invest?") });
     expect(up).toHaveLength(1);
-    expect(JSON.parse(up[0]!.headers.get("cf-aig-metadata")!)).toEqual({ guard_action: "flag", guard_reasons: "financial-advice" });
+    expect(JSON.parse(up[0]!.headers.get("cf-aig-metadata")!)).toEqual({ guard: "flag:financial-advice" });
     expect(res.status).toBe(403);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("response_blocked");
   });
