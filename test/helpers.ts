@@ -20,14 +20,18 @@ export const TRIGGERS: Record<string, string[]> = {
 export interface FakeAi extends AiRunner {
   calls: { model: string; inputs: Record<string, unknown> }[];
   fail: Set<"guard" | "judge">;
+  /** Artificial latency per call (for timeout tests). */
+  delayMs: number;
 }
 
 export function fakeAi(): FakeAi {
   const ai: FakeAi = {
     calls: [],
     fail: new Set(),
+    delayMs: 0,
     async run(model, inputs) {
       ai.calls.push({ model, inputs });
+      if (ai.delayMs) await new Promise((r) => setTimeout(r, ai.delayMs));
       const messages = inputs.messages as { role: string; content: string }[];
       if (model.includes("llama-guard")) {
         if (ai.fail.has("guard")) throw new Error("guard down");
@@ -50,13 +54,13 @@ export function fakeAi(): FakeAi {
 }
 
 /** Call the worker with a fake AI binding injected into env. */
-export async function call(ai: FakeAi, path: string, init: RequestInit & { key?: string } = {}): Promise<Response> {
+export async function call(ai: FakeAi, path: string, init: RequestInit & { key?: string; env?: Record<string, unknown> } = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.key) headers.set("authorization", `Bearer ${init.key}`);
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   const req = new Request(`https://guard.test${path}`, { ...init, headers });
   const ctx = createExecutionContext();
-  const res = await worker.fetch(req as Request<unknown, IncomingRequestCfProperties>, { ...env, AI: ai } as unknown as Env, ctx);
+  const res = await worker.fetch(req as Request<unknown, IncomingRequestCfProperties>, { ...env, AI: ai, ...(init.env ?? {}) } as unknown as Env, ctx);
   await waitOnExecutionContext(ctx);
   return res;
 }

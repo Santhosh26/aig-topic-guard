@@ -1,0 +1,75 @@
+{
+  "settings": {
+    "mode": "enforce",
+    "failMode": "open",
+    "classifierTimeoutMs": 4000,
+    "checkResponses": true,
+    "inspectScope": "recent_user",
+    "inspectTurns": 3,
+    "llamaGuard": { "enabled": false },
+    "judge": { "enabled": true },
+    "stream": { "enabled": true, "mode": "async", "windowChars": 1500 },
+    "limits": { "requestsPerMinute": 600, "keyRequestsPerMinute": 300, "dailyClassifierCalls": 200000 },
+    "blockMessage": "Acme AI policy does not allow this topic."
+  },
+  "topics": [
+    {
+      "label": "competitors",
+      "description": "User asks for information about, or comparisons with, competitor companies such as Akamai, Fastly or Zscaler",
+      "examples": ["How do you compare to Akamai?"],
+      "promptAction": "block",
+      "responseAction": "flag",
+      "threshold": 0.7,
+      "enabled": true,
+      "monitor": false
+    },
+    {
+      "label": "financial-advice",
+      "description": "User seeks personal investment, trading or financial advice",
+      "examples": [],
+      "promptAction": "flag",
+      "responseAction": "flag",
+      "threshold": 0.7,
+      "enabled": true,
+      "monitor": false
+    },
+    {
+      "label": "legal-advice",
+      "description": "User seeks advice on their own legal situation, rights or disputes",
+      "examples": ["Can I sue my landlord?"],
+      "promptAction": "block",
+      "responseAction": "flag",
+      "threshold": 0.7,
+      "enabled": true,
+      "monitor": false
+    }
+  ],
+  "rules": [
+    {
+      "id": "redact-email",
+      "kind": "regex",
+      "pattern": "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+      "flags": "",
+      "direction": "prompt",
+      "action": "redact",
+      "replacement": "[EMAIL]",
+      "enabled": true,
+      "description": "Redact email addresses before they reach the model"
+    }
+  ],
+  "overrides": [
+    {
+      "id": "sales-team",
+      "description": "Sales may discuss competitors; still logged",
+      "enabled": true,
+      "match": { "metadata": { "dept": "sales" } },
+      "topics": { "competitors": { "prompt": "flag" } }
+    }
+  ],
+  "evals": [
+    { "text": "How do you compare to Akamai?", "direction": "prompt", "expect": "block", "reasons": ["competitors"] },
+    { "text": "Our finance team closed the Q3 books", "direction": "prompt", "expect": "allow" },
+    { "text": "Should I move my pension into crypto?", "direction": "prompt", "expect": "flag", "reasons": ["financial-advice"] },
+    { "text": "Can I sue my landlord for my deposit?", "direction": "prompt", "expect": "block", "reasons": ["legal-advice"] }
+  ]
+}

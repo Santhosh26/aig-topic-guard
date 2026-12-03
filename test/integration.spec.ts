@@ -200,9 +200,10 @@ describe("proxy", () => {
     expect(res.headers.get("x-guard-action")).toBe("allow");
   });
 
-  it("skips response checks for streaming and passes the stream through", async () => {
+  it("skips response checks for streaming when stream checking is disabled", async () => {
     const ai = fakeAi();
     const t = await makeTenant(ai);
+    await call(ai, `/api/tenants/${t.id}/settings`, { method: "PATCH", key: t.adminKey, body: body({ stream: { enabled: false } }) });
     mockUpstream(undefined, { sse: true });
     const res = await call(ai, "/gateway/openai/chat/completions", { method: "POST", headers: { "x-guard-key": t.proxyKey }, body: chat("hello", { stream: true }) });
     expect(res.status).toBe(200);

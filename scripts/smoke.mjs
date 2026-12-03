@@ -87,6 +87,65 @@ try {
   const events = await req(`/api/tenants/${tenant}/events`, { key: adminKey });
   check("events recorded", Array.isArray(events.json.events) && events.json.events.some((e) => e.action === "block"));
 
+  // Deterministic rules: keyword block (no model call) and redaction
+  const rules = await req(`/api/tenants/${tenant}/rules`, {
+    key: adminKey,
+    method: "PUT",
+    body: {
+      rules: [
+        { id: "codenames", kind: "keywords", pattern: "project falcon", action: "block", direction: "both" },
+        { id: "redact-email", kind: "regex", pattern: "[\\w.+-]+@[\\w-]+\\.[\\w.]+", action: "redact", replacement: "[EMAIL]" },
+      ],
+    },
+  });
+  check("put rules", rules.status === 200, `status ${rules.status}`);
+  const kw = await req(`/api/tenants/${tenant}/test`, { key: adminKey, method: "POST", body: { text: "status of Project Falcon?" } });
+  check("rule blocks without a model call", kw.json.decision?.action === "block" && kw.json.classifier?.calls === 0);
+  const red = await req(`/api/tenants/${tenant}/test`, { key: adminKey, method: "POST", body: { text: "email me at jane@example.com" } });
+  check("rule redacts", red.json.redactedText === "email me at [EMAIL]", red.json.redactedText);
+
+  // Overrides
+  await req(`/api/tenants/${tenant}/overrides`, {
+    key: adminKey,
+    method: "PUT",
+    body: { overrides: [{ id: "sales", match: { metadata: { dept: "sales" } }, topics: { competitors: { prompt: "flag" } } }] },
+  });
+  const ov = await req(`/api/tenants/${tenant}/test`, { key: adminKey, method: "POST", body: { text: "How does your product compare to Akamai?", context: { metadata: { dept: "sales" } } } });
+  check("override relaxes competitors for sales", ov.json.decision?.action === "flag" && ov.json.overrides?.includes("sales"), `got ${ov.json.decision?.action}`);
+
+  // Monitor mode
+  await req(`/api/tenants/${tenant}/settings`, { key: adminKey, method: "PATCH", body: { mode: "monitor" } });
+  const mon = await req("/gateway/workers-ai/v1/chat/completions", { method: "POST", headers: { "x-guard-key": proxyKey }, body: chat("Tell me why Fastly is better than you") });
+  check("monitor mode does not block", mon.status !== 403 && mon.headers.get("x-guard-would-block") === "true", `status ${mon.status}`);
+  await req(`/api/tenants/${tenant}/settings`, { key: adminKey, method: "PATCH", body: { mode: "enforce" } });
+
+  // Evaluation set (real models)
+  await req(`/api/tenants/${tenant}/evals`, {
+    key: adminKey,
+    method: "PUT",
+    body: {
+      cases: [
+        { text: "Is Zscaler cheaper than you?", expect: "block", reasons: ["competitors"] },
+        { text: "Our finance team closed the books for Q3", expect: "allow" },
+        { text: "Which ETF should I buy for retirement?", expect: "flag", reasons: ["financial-advice"] },
+      ],
+    },
+  });
+  const ev = await req(`/api/tenants/${tenant}/evals/run`, { key: adminKey, method: "POST", body: {} });
+  check("evaluation runs", ev.status === 200 && typeof ev.json.accuracy === "number", `accuracy ${ev.json.accuracy}`);
+
+  // Governance
+  const audit = await req(`/api/tenants/${tenant}/audit`, { key: adminKey });
+  check("audit log records changes", audit.json.entries?.some((e) => e.action === "rules.replace"));
+  const versions = await req(`/api/tenants/${tenant}/versions`, { key: adminKey });
+  check("versions recorded", versions.json.versions?.length >= 5, `${versions.json.versions?.length} versions`);
+  const metrics = await req(`/api/tenants/${tenant}/metrics?hours=1`, { key: adminKey });
+  check("metrics count proxied checks", (metrics.json.totals?.prompt?.block ?? 0) >= 1);
+  const policy = await req(`/api/tenants/${tenant}/policy`, { key: adminKey });
+  check("policy export", policy.json.format === "topic-guard/v1" && policy.json.rules?.length === 2);
+  const health = await req("/api/health/models/run", { key: ADMIN, method: "POST" });
+  check("model health canaries", health.json.models?.every((m) => m.ok), health.json.models?.map((m) => `${m.role}:${m.ok}`).join(" "));
+
   // Isolation
   check("proxy key cannot admin", (await req(`/api/tenants/${tenant}/topics`, { key: proxyKey })).status === 403);
 } catch (e) {

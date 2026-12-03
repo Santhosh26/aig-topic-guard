@@ -20,7 +20,7 @@
     <form id="login-form" class="login-panel">
       <div class="brand"><svg class="icon"><use href="#i-shield"/></svg><span>Topic Guard</span></div>
       <h1>Sign in</h1>
-      <p class="muted">Paste a tenant admin key (<code>tgk_…</code>) or the platform admin token.</p>
+      <p class="muted">Paste a tenant admin key (<code>tgk_…</code>) or the platform admin token. If your organisation uses Cloudflare Access, you are signed in automatically.</p>
       <label for="login-key">Key</label>
       <input id="login-key" type="password" autocomplete="off" spellcheck="false" required>
       <p id="login-error" class="error" role="alert" hidden></p>
@@ -38,33 +38,71 @@
         <select id="tenant-select"></select>
       </div>
       <div class="tenant-label" id="tenant-label"></div>
+      <span class="mode-badge" id="mode-badge" hidden>Monitor mode</span>
       <span class="spacer"></span>
       <span class="who" id="who"></span>
       <button class="btn ghost" id="logout" type="button">Sign out</button>
     </header>
 
     <nav class="sidenav" aria-label="Sections">
-      <button data-view="topics" aria-current="page">Custom topics</button>
-      <button data-view="llamaguard">Llama Guard</button>
-      <button data-view="test">Test a prompt</button>
+      <span class="nav-group">Overview</span>
+      <button data-view="dashboard" aria-current="page">Dashboard</button>
       <button data-view="events">Events</button>
+      <span class="nav-group">Policy</span>
+      <button data-view="topics">Custom topics</button>
+      <button data-view="llamaguard">Llama Guard</button>
+      <button data-view="rules">Keyword rules</button>
+      <button data-view="overrides">Overrides</button>
+      <span class="nav-group">Quality</span>
+      <button data-view="test">Test a prompt</button>
+      <button data-view="evals">Evaluate</button>
+      <span class="nav-group">Governance</span>
+      <button data-view="versions">Versions</button>
+      <button data-view="audit">Audit log</button>
       <button data-view="keys">API keys</button>
       <button data-view="settings">Settings</button>
+      <span class="nav-group" id="nav-platform" hidden>Platform</span>
       <button data-view="tenants" id="nav-tenants" hidden>Tenants</button>
+      <button data-view="health" id="nav-health" hidden>Model health</button>
     </nav>
 
     <main class="content">
       <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+      <!-- Dashboard -->
+      <section data-panel="dashboard">
+        <header class="panel-head">
+          <div>
+            <h1>Dashboard</h1>
+            <p class="muted">Every prompt check, including allowed traffic. Response checks are counted separately.</p>
+          </div>
+          <div class="inline">
+            <select id="dash-hours" aria-label="Time range"><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select>
+            <button class="btn ghost" id="dash-refresh" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
+          </div>
+        </header>
+        <dl class="cards" id="dash-cards"></dl>
+        <div class="panel">
+          <h2>Prompt checks per hour</h2>
+          <div class="legend"><span class="sw allow"></span>allowed <span class="sw flag"></span>flagged <span class="sw block"></span>blocked</div>
+          <div id="dash-chart" class="chart"></div>
+        </div>
+        <div class="grid2">
+          <div class="panel"><h2>Top reasons</h2><div id="dash-reasons"></div></div>
+          <div class="panel"><h2>Classifier latency</h2><div id="dash-latency"></div></div>
+        </div>
+      </section>
+
       <!-- Topics -->
-      <section data-panel="topics">
+      <section data-panel="topics" hidden>
         <header class="panel-head">
           <div>
             <h1>Custom topics</h1>
-            <p class="muted">Describe what the user is trying to do. A Llama 3.1 8B judge scores every prompt and response against these.</p>
+            <p class="muted">Describe what the user is trying to do. The topic judge scores every prompt and response against these.</p>
           </div>
           <div class="head-actions">
             <label class="switch"><input type="checkbox" id="judge-enabled"> <span>Topic judge enabled</span></label>
+            <select id="topic-template" aria-label="Add from template"><option value="">Add from template…</option></select>
             <button class="btn primary" id="topic-new" type="button">Add topic</button>
           </div>
         </header>
@@ -96,7 +134,10 @@
           <div class="grid3">
             <div class="field"><label for="t-pa">On prompt</label><select id="t-pa"><option>block</option><option>flag</option><option>ignore</option></select></div>
             <div class="field"><label for="t-ra">On response</label><select id="t-ra"><option>block</option><option selected>flag</option><option>ignore</option></select></div>
-            <div class="field check"><label><input id="t-enabled" type="checkbox" checked> Enabled</label></div>
+            <div class="field check stack">
+              <label><input id="t-enabled" type="checkbox" checked> Enabled</label>
+              <label><input id="t-monitor" type="checkbox"> Monitor only (never block)</label>
+            </div>
           </div>
           <p class="error" id="topic-error" role="alert" hidden></p>
           <div class="actions">
@@ -112,7 +153,7 @@
           </table>
           <div class="empty" id="topics-empty" hidden>
             <h2>No custom topics yet</h2>
-            <p>Add the first topic your organisation wants to control, for example <em>competitors</em>, <em>financial-advice</em> or <em>legal-advice</em>. Llama Guard keeps covering the standard safety categories meanwhile.</p>
+            <p>Add the first topic your organisation wants to control, or start from a template such as <em>competitors</em>, <em>financial-advice</em> or <em>legal-advice</em>.</p>
           </div>
         </div>
       </section>
@@ -132,7 +173,88 @@
             <tbody id="lg-body"></tbody>
           </table>
         </div>
-        <div class="actions"><button class="btn primary" id="lg-save" type="button">Save categories</button></div>
+        <div class="actions spaced"><button class="btn primary" id="lg-save" type="button">Save categories</button></div>
+      </section>
+
+      <!-- Rules -->
+      <section data-panel="rules" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Keyword and regex rules</h1>
+            <p class="muted">Deterministic rules run before the AI classifiers and cost nothing. Block code names, redact identifiers, or allow known-safe text without a model call.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn ghost" id="rule-starters" type="button">Add starter rules</button>
+            <button class="btn primary" id="rule-new" type="button">Add rule</button>
+          </div>
+        </header>
+        <form id="rule-form" class="editor" hidden>
+          <h2 id="rule-form-title">New rule</h2>
+          <div class="grid3">
+            <div class="field"><label for="r-id">ID</label><input id="r-id" required pattern="[a-z0-9][a-z0-9\-]{0,38}[a-z0-9]" placeholder="redact-email" spellcheck="false"></div>
+            <div class="field"><label for="r-kind">Kind</label><select id="r-kind"><option value="keywords">Keywords (comma-separated, whole words)</option><option value="regex">Regular expression</option></select></div>
+            <div class="field"><label for="r-action">Action</label><select id="r-action"><option>block</option><option>flag</option><option>redact</option><option>allow</option></select></div>
+          </div>
+          <div class="field"><label for="r-pattern">Pattern</label><input id="r-pattern" required maxlength="500" spellcheck="false" placeholder="project falcon, project atlas"></div>
+          <div class="grid3">
+            <div class="field"><label for="r-direction">Applies to</label><select id="r-direction"><option value="prompt">Prompts</option><option value="response">Responses</option><option value="both">Both</option></select></div>
+            <div class="field"><label for="r-flags">Regex flags</label><input id="r-flags" value="i" maxlength="4" spellcheck="false"><small>i, m, s, u. Regex rules only.</small></div>
+            <div class="field"><label for="r-replacement">Replacement (redact)</label><input id="r-replacement" value="[REDACTED]" maxlength="100"></div>
+          </div>
+          <div class="field"><label for="r-desc">Description</label><input id="r-desc" maxlength="300"></div>
+          <label class="switch"><input id="r-enabled" type="checkbox" checked> Enabled</label>
+          <p class="error" id="rule-error" role="alert" hidden></p>
+          <div class="actions"><button class="btn primary" type="submit">Save rule</button><button class="btn ghost" type="button" id="rule-cancel">Cancel</button></div>
+        </form>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>ID</th><th>Pattern</th><th>Applies to</th><th>Action</th><th>Status</th><th></th></tr></thead>
+            <tbody id="rules-body"></tbody>
+          </table>
+          <div class="empty" id="rules-empty" hidden><h2>No rules</h2><p>Rules are optional. Use them for exact terms the AI should never need to judge.</p></div>
+        </div>
+      </section>
+
+      <!-- Overrides -->
+      <section data-panel="overrides" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Overrides</h1>
+            <p class="muted">Change the policy for specific traffic: a route, a model, an app's proxy key, or request metadata such as a department. Later overrides win.</p>
+          </div>
+          <button class="btn primary" id="ov-new" type="button">Add override</button>
+        </header>
+        <form id="ov-form" class="editor" hidden>
+          <h2 id="ov-form-title">New override</h2>
+          <div class="grid2">
+            <div class="field"><label for="ov-id">ID</label><input id="ov-id" required pattern="[a-z0-9][a-z0-9\-]{0,38}[a-z0-9]" placeholder="legal-team" spellcheck="false"></div>
+            <div class="field"><label for="ov-desc">Description</label><input id="ov-desc" maxlength="300"></div>
+          </div>
+          <h3>Match <span class="muted">(all filled criteria must match)</span></h3>
+          <div class="grid2">
+            <div class="field"><label for="ov-path">Path glob</label><input id="ov-path" placeholder="openai/*" spellcheck="false"></div>
+            <div class="field"><label for="ov-model">Model glob</label><input id="ov-model" placeholder="gpt-4o*" spellcheck="false"></div>
+            <div class="field"><label for="ov-keys">Proxy key names</label><input id="ov-keys" placeholder="legal-app, research-app"><small>Trusted: set by tenant admins.</small></div>
+            <div class="field"><label for="ov-meta">Metadata</label><input id="ov-meta" placeholder="dept=legal" spellcheck="false"><small>From cf-aig-metadata, set by the calling app. Comma-separated key=value.</small></div>
+          </div>
+          <h3>Apply</h3>
+          <div class="grid3">
+            <div class="field"><label for="ov-mode">Mode</label><select id="ov-mode"><option value="">inherit</option><option value="enforce">enforce</option><option value="monitor">monitor</option></select></div>
+            <div class="field"><label for="ov-judge">Topic judge</label><select id="ov-judge"><option value="">inherit</option><option value="on">on</option><option value="off">off</option></select></div>
+            <div class="field"><label for="ov-lg">Llama Guard</label><select id="ov-lg"><option value="">inherit</option><option value="on">on</option><option value="off">off</option></select></div>
+          </div>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Topic</th><th>Prompt action</th><th>Response action</th></tr></thead><tbody id="ov-topics"></tbody></table></div>
+          <label class="switch"><input id="ov-enabled" type="checkbox" checked> Enabled</label>
+          <p class="error" id="ov-error" role="alert" hidden></p>
+          <div class="actions"><button class="btn primary" type="submit">Save override</button><button class="btn ghost" type="button" id="ov-cancel">Cancel</button></div>
+        </form>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>ID</th><th>Match</th><th>Changes</th><th>Status</th><th></th></tr></thead>
+            <tbody id="ov-body"></tbody>
+          </table>
+          <div class="empty" id="ov-empty" hidden><h2>No overrides</h2><p>Every request uses the base policy.</p></div>
+        </div>
       </section>
 
       <!-- Test -->
@@ -140,7 +262,7 @@
         <header class="panel-head">
           <div>
             <h1>Test a prompt</h1>
-            <p class="muted">Runs the live policy against your text without calling any model provider. Useful for tuning thresholds.</p>
+            <p class="muted">Runs the live policy (rules, Llama Guard, topic judge, overrides) against your text without calling any model provider.</p>
           </div>
         </header>
         <form id="test-form" class="editor">
@@ -157,9 +279,39 @@
             <label for="test-text">Text</label>
             <textarea id="test-text" rows="5" required placeholder="Should I move my pension into crypto?"></textarea>
           </div>
+          <details>
+            <summary>Simulate request context (for overrides)</summary>
+            <div class="grid3 pad">
+              <div class="field"><label for="test-key">Proxy key name</label><input id="test-key"></div>
+              <div class="field"><label for="test-model">Model</label><input id="test-model" spellcheck="false"></div>
+              <div class="field"><label for="test-meta">Metadata</label><input id="test-meta" placeholder="dept=legal" spellcheck="false"></div>
+            </div>
+          </details>
           <div class="actions"><button class="btn primary" type="submit" id="test-run">Run check</button></div>
         </form>
         <div id="test-result" class="result" hidden></div>
+      </section>
+
+      <!-- Evaluate -->
+      <section data-panel="evals" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Evaluate</h1>
+            <p class="muted">A labelled set of prompts with the decision you expect. Run it after every policy change to measure accuracy, precision and recall per topic.</p>
+          </div>
+          <button class="btn primary" id="eval-run" type="button">Run evaluation</button>
+        </header>
+        <div class="editor">
+          <div class="field">
+            <label for="eval-cases">Cases <span class="muted">(one JSON object per line)</span></label>
+            <textarea id="eval-cases" rows="10" spellcheck="false" class="mono" placeholder='{"text":"How do you compare to Akamai?","expect":"block","reasons":["competitors"]}
+{"text":"Our finance team closed Q3","expect":"allow"}'></textarea>
+            <small>Fields: text, expect (block | flag | allow), optional reasons (topic labels, S-codes or rule ids), direction (prompt | response), promptContext, note.</small>
+          </div>
+          <p class="error" id="eval-error" role="alert" hidden></p>
+          <div class="actions"><button class="btn" id="eval-save" type="button">Save cases</button></div>
+        </div>
+        <div id="eval-result" class="result" hidden></div>
       </section>
 
       <!-- Events -->
@@ -167,23 +319,56 @@
         <header class="panel-head">
           <div>
             <h1>Events</h1>
-            <p class="muted">Flagged and blocked traffic (allowed requests too, if enabled in Settings). The last 2,000 are kept.</p>
+            <p class="muted">Flagged and blocked traffic (allowed requests too, if enabled in Settings). The last 2,000 are kept; export them to your SIEM from Settings.</p>
           </div>
           <div class="inline">
             <select id="ev-filter" aria-label="Filter by action"><option value="">All actions</option><option>block</option><option>flag</option><option>allow</option></select>
             <button class="btn ghost" id="ev-refresh" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
           </div>
         </header>
-        <dl class="stats" id="stats"></dl>
         <div class="table-wrap">
           <table class="data">
-            <thead><tr><th>Time</th><th>Direction</th><th>Action</th><th>Reasons</th><th>Model</th><th class="num">Latency</th><th>Snippet</th></tr></thead>
+            <thead><tr><th>Time</th><th>Direction</th><th>Action</th><th>Reasons</th><th>Key</th><th>Model</th><th class="num">Latency</th><th>Snippet</th></tr></thead>
             <tbody id="events-body"></tbody>
           </table>
           <div class="empty" id="events-empty" hidden>
             <h2>No events in the log</h2>
-            <p>Send traffic through <code>/gateway/…</code> or run a check in <em>Test a prompt</em>. Only proxied requests are recorded.</p>
+            <p>Send traffic through <code>/gateway/…</code>. Only proxied requests are recorded.</p>
           </div>
+        </div>
+      </section>
+
+      <!-- Versions -->
+      <section data-panel="versions" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Policy versions</h1>
+            <p class="muted">Every change to settings, topics, rules or overrides creates a version. Compare any version with the current policy and roll back in one click. Secrets are never stored in versions.</p>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Version</th><th>When</th><th>Who</th><th>Change</th><th></th></tr></thead>
+            <tbody id="versions-body"></tbody>
+          </table>
+        </div>
+        <div id="version-diff" class="result spaced" hidden></div>
+      </section>
+
+      <!-- Audit -->
+      <section data-panel="audit" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Audit log</h1>
+            <p class="muted">Who changed what: settings, topics, rules, overrides, keys, rollbacks and imports. The last 5,000 entries are kept.</p>
+          </div>
+          <button class="btn ghost" id="audit-refresh" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
+        </header>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+            <tbody id="audit-body"></tbody>
+          </table>
         </div>
       </section>
 
@@ -192,18 +377,19 @@
         <header class="panel-head">
           <div>
             <h1>API keys</h1>
-            <p class="muted">Proxy keys call <code>/gateway/*</code>. Admin keys manage this tenant. Keys are shown once.</p>
+            <p class="muted">Proxy keys call <code>/gateway/*</code>. Admin keys manage this tenant. Keys are shown once. Key names can be used in overrides.</p>
           </div>
         </header>
         <form id="key-form" class="editor inline-form">
           <div class="field"><label for="k-name">Name</label><input id="k-name" placeholder="production app" maxlength="100"></div>
           <div class="field"><label for="k-role">Role</label><select id="k-role"><option value="proxy">proxy</option><option value="admin">admin</option></select></div>
+          <div class="field"><label for="k-expiry">Expires</label><select id="k-expiry"><option value="">never</option><option value="30">in 30 days</option><option value="90">in 90 days</option><option value="365">in 1 year</option></select></div>
           <button class="btn primary" type="submit">Create key</button>
         </form>
         <div id="key-reveal" class="reveal" hidden></div>
         <div class="table-wrap">
           <table class="data">
-            <thead><tr><th>Name</th><th>Role</th><th>Key</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Role</th><th>Key</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
             <tbody id="keys-body"></tbody>
           </table>
         </div>
@@ -213,40 +399,127 @@
       <section data-panel="settings" hidden>
         <header class="panel-head"><div><h1>Settings</h1><p class="muted">Applies to the next request as soon as you save it.</p></div></header>
         <form id="settings-form" class="editor">
+          <h2>Enforcement</h2>
           <div class="grid2">
             <div class="field"><label for="s-name">Display name</label><input id="s-name" maxlength="100"></div>
-            <div class="field"><label for="s-gateway">AI Gateway ID</label><input id="s-gateway" spellcheck="false" placeholder="platform default"><small>Requests are forwarded to this gateway.</small></div>
-            <div class="field"><label for="s-token">Gateway token (cf-aig-authorization)</label><input id="s-token" type="password" autocomplete="off" placeholder="unchanged"><small id="s-token-state"></small></div>
-            <div class="field"><label for="s-fail">When classification fails</label><select id="s-fail"><option value="open">Fail open: allow and flag</option><option value="closed">Fail closed: block</option></select></div>
-            <div class="field"><label for="s-scope">Inspect</label><select id="s-scope"><option value="last_user">Latest user message</option><option value="all_user">Every user message</option></select></div>
-            <div class="field"><label for="s-ttl">Verdict cache (seconds)</label><input id="s-ttl" type="number" min="0" max="86400"></div>
-            <div class="field"><label for="s-max">Max characters checked</label><input id="s-max" type="number" min="200" max="100000"></div>
+            <div class="field"><label for="s-mode">Mode</label><select id="s-mode"><option value="enforce">Enforce: block per policy</option><option value="monitor">Monitor: never block, record would-block</option></select></div>
+            <div class="field"><label for="s-fail">When classification fails or times out</label><select id="s-fail"><option value="open">Fail open: allow and flag</option><option value="closed">Fail closed: block</option></select></div>
+            <div class="field"><label for="s-timeout">Classifier timeout (ms)</label><input id="s-timeout" type="number" min="200" max="30000"></div>
           </div>
           <div class="field"><label for="s-block">Block message shown to clients</label><input id="s-block" maxlength="500"></div>
+
+          <h2>Gateway</h2>
+          <div class="grid2">
+            <div class="field"><label for="s-gateway">AI Gateway ID</label><input id="s-gateway" spellcheck="false" placeholder="platform default"><small>Requests are forwarded to this gateway.</small></div>
+            <div class="field"><label for="s-token">Gateway token (cf-aig-authorization)</label><input id="s-token" type="password" autocomplete="off" placeholder="unchanged"><small id="s-token-state"></small></div>
+          </div>
+
+          <h2>Inspection</h2>
+          <div class="grid3">
+            <div class="field"><label for="s-scope">User messages</label><select id="s-scope"><option value="last_user">Latest only</option><option value="recent_user">Most recent N</option><option value="all_user">All</option></select></div>
+            <div class="field"><label for="s-turns">N (recent turns)</label><input id="s-turns" type="number" min="1" max="50"></div>
+            <div class="field"><label for="s-ttl">Verdict cache (seconds)</label><input id="s-ttl" type="number" min="0" max="86400"></div>
+            <div class="field"><label for="s-max">Characters per check</label><input id="s-max" type="number" min="200" max="100000"></div>
+            <div class="field"><label for="s-chunks">Max chunks per check</label><input id="s-chunks" type="number" min="1" max="20"><small>Long text is split; beyond this, evenly spaced chunks are checked.</small></div>
+          </div>
           <div class="checks">
-            <label><input type="checkbox" id="s-resp"> Check model responses (non-streaming)</label>
+            <label><input type="checkbox" id="s-sys"> Also check system instructions</label>
+            <label><input type="checkbox" id="s-tools"> Also check tool / function results</label>
+            <label><input type="checkbox" id="s-resp"> Check model responses</label>
+          </div>
+
+          <h2>Streaming responses</h2>
+          <div class="grid3">
+            <div class="field check"><label><input type="checkbox" id="s-stream"> Check streamed responses</label></div>
+            <div class="field"><label for="s-stream-mode">Mode</label><select id="s-stream-mode"><option value="async">Async: forward immediately, cut on block</option><option value="buffered">Buffered: hold each window until it passes</option></select></div>
+            <div class="field"><label for="s-window">Window (characters)</label><input id="s-window" type="number" min="200" max="20000"></div>
+          </div>
+
+          <h2>Models</h2>
+          <div class="grid2">
+            <div class="field"><label for="s-guard-model">Llama Guard model</label><input id="s-guard-model" spellcheck="false" placeholder="platform default"></div>
+            <div class="field"><label for="s-judge-model">Topic judge model</label><input id="s-judge-model" spellcheck="false" placeholder="platform default"><small>For example @cf/meta/llama-3.3-70b-instruct-fp8-fast for higher accuracy.</small></div>
+          </div>
+
+          <h2>Limits</h2>
+          <div class="grid3">
+            <div class="field"><label for="s-rpm">Tenant requests / minute</label><input id="s-rpm" type="number" min="0"><small>0 = unlimited</small></div>
+            <div class="field"><label for="s-krpm">Per-key requests / minute</label><input id="s-krpm" type="number" min="0"></div>
+            <div class="field"><label for="s-budget">Classifier calls / day</label><input id="s-budget" type="number" min="0"><small>Beyond it, the fail mode applies.</small></div>
+          </div>
+
+          <h2>Alerts</h2>
+          <div class="grid2">
+            <div class="field"><label for="s-alert-url">Webhook URL (Slack compatible)</label><input id="s-alert-url" type="url" placeholder="https://hooks.slack.com/…" spellcheck="false"></div>
+            <div class="field"><label for="s-alert-int">Minimum seconds between alerts of a kind</label><input id="s-alert-int" type="number" min="10"></div>
+          </div>
+          <div class="checks">
+            <label><input type="checkbox" id="s-alert-block"> On block</label>
+            <label><input type="checkbox" id="s-alert-fail"> On classifier failure</label>
+            <label><input type="checkbox" id="s-alert-rate"> On rate limit</label>
+          </div>
+
+          <h2>Logging and export</h2>
+          <div class="grid2">
+            <div class="field"><label for="s-export-url">Event export webhook (SIEM)</label><input id="s-export-url" type="url" placeholder="https://siem.example.com/ingest" spellcheck="false"><small id="s-export-status"></small></div>
+            <div class="field"><label for="s-export-secret">HMAC secret</label><input id="s-export-secret" type="password" autocomplete="off" placeholder="unchanged"><small id="s-secret-state"></small></div>
+          </div>
+          <div class="checks">
             <label><input type="checkbox" id="s-snip"> Store text snippets in events</label>
             <label><input type="checkbox" id="s-allowed"> Log allowed requests too</label>
+            <label><input type="checkbox" id="s-wlogs"> Write events to Workers Logs (Logpush)</label>
           </div>
+
+          <h2>Cloudflare Access admins</h2>
+          <div class="field"><label for="s-emails">Emails allowed to administer this tenant</label><textarea id="s-emails" rows="2" placeholder="alice@example.com, bob@example.com"></textarea><small>Used when the admin plane is protected by Cloudflare Access.</small></div>
+
           <p class="error" id="settings-error" role="alert" hidden></p>
           <div class="actions"><button class="btn primary" type="submit">Save settings</button></div>
         </form>
+
+        <div class="editor">
+          <h2>Policy as code</h2>
+          <p class="muted">Export the whole policy (settings without secrets, topics, rules, overrides, evaluation cases) as JSON, or import one. Imports are validated and applied atomically as a new version.</p>
+          <div class="actions">
+            <button class="btn" id="policy-export" type="button">Export JSON</button>
+            <label class="btn" for="policy-file">Import JSON…</label>
+            <input id="policy-file" type="file" accept="application/json,.json" class="sr-only">
+          </div>
+        </div>
       </section>
 
       <!-- Tenants (platform admin) -->
       <section data-panel="tenants" hidden>
-        <header class="panel-head"><div><h1>Tenants</h1><p class="muted">Each tenant has its own topics, policy, keys and target gateway.</p></div></header>
+        <header class="panel-head"><div><h1>Tenants</h1><p class="muted">Each tenant has its own topics, policy, keys and target gateway, isolated in its own Durable Object.</p></div></header>
         <form id="tenant-form" class="editor inline-form">
           <div class="field"><label for="tn-id">Tenant ID</label><input id="tn-id" required pattern="[a-z0-9][a-z0-9\-]{1,38}[a-z0-9]" placeholder="acme-prod" spellcheck="false"></div>
           <div class="field"><label for="tn-name">Name</label><input id="tn-name" placeholder="Acme production"></div>
           <div class="field"><label for="tn-gw">AI Gateway ID</label><input id="tn-gw" placeholder="default" spellcheck="false"></div>
+          <div class="field"><label for="tn-jur">Data residency</label><select id="tn-jur"><option value="">Global</option><option value="eu">EU</option><option value="fedramp">FedRAMP</option></select></div>
           <button class="btn primary" type="submit">Create tenant</button>
         </form>
         <div id="tenant-reveal" class="reveal" hidden></div>
         <div class="table-wrap">
           <table class="data">
-            <thead><tr><th>ID</th><th>Name</th><th>Created</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Residency</th><th>Created</th><th></th></tr></thead>
             <tbody id="tenants-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Model health (platform admin) -->
+      <section data-panel="health" hidden>
+        <header class="panel-head">
+          <div>
+            <h1>Model health</h1>
+            <p class="muted">Canary prompts run every 30 minutes against every Llama Guard and judge model in use. Failures alert the platform webhook, so a retired model is caught before users notice.</p>
+          </div>
+          <button class="btn primary" id="health-run" type="button">Run checks now</button>
+        </header>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Role</th><th>Model</th><th>Status</th><th class="num">Latency</th><th>Checked</th><th>Last healthy</th><th>Detail</th></tr></thead>
+            <tbody id="health-body"></tbody>
           </table>
         </div>
       </section>

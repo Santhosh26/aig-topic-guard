@@ -27,6 +27,12 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TenantConfig", "TenantRegistry"] }],
 
+  // Per-check metrics (tenant, direction, action, reasons, latency) for platform-wide dashboards.
+  "analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "topic_guard" }],
+
+  // Model health check: canary prompts against every guard/judge model in use.
+  "triggers": { "crons": ["*/30 * * * *"] },
+
   "vars": {
     // Account that owns the AI Gateway(s) requests are forwarded to.
     "GATEWAY_ACCOUNT_ID": "75e9c0f2f8195fc7acfc424a3bee313e",
@@ -36,7 +42,18 @@
     "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
     "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
     // Optional: route the guard's own Workers AI calls through this AI Gateway for logging ("" = direct).
-    "CLASSIFIER_GATEWAY_ID": ""
+    "CLASSIFIER_GATEWAY_ID": "",
+    // Admin auth: "keys" (tokens/keys only), "access" (Cloudflare Access only), "both".
+    "ADMIN_AUTH": "both",
+    // Cloudflare Access (optional): team domain, e.g. https://acme.cloudflareaccess.com, and the app's AUD tag.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // Comma-separated emails that are platform admins when signed in through Access.
+    "ACCESS_PLATFORM_ADMINS": "",
+    // Cache tenant config in each isolate for N ms (0 = every request reads the Durable Object).
+    "CONFIG_CACHE_MS": "0",
+    // Platform alerts (model health); Slack-compatible incoming webhook URL.
+    "ALERT_WEBHOOK_URL": ""
   },
 
   // Secrets (set with `wrangler secret put`):
@@ -66,8 +83,16 @@
         "UPSTREAM_BASE": "https://gateway.ai.cloudflare.com/v1",
         "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
         "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
-        "CLASSIFIER_GATEWAY_ID": ""
-      }
+        "CLASSIFIER_GATEWAY_ID": "",
+        "ADMIN_AUTH": "both",
+        "ACCESS_TEAM_DOMAIN": "",
+        "ACCESS_AUD": "",
+        "ACCESS_PLATFORM_ADMINS": "",
+        "CONFIG_CACHE_MS": "0",
+        "ALERT_WEBHOOK_URL": ""
+      },
+      "analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "topic_guard_staging" }],
+      "triggers": { "crons": ["*/30 * * * *"] }
     }
   }
 }

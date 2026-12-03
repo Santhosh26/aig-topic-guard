@@ -16,6 +16,7 @@ const topic = (label: string, over: Partial<Topic> = {}): Topic => ({
   responseAction: "flag",
   threshold: 0.7,
   enabled: true,
+  monitor: false,
   ...over,
 });
 
@@ -24,6 +25,8 @@ const snapshot = (topics: Topic[], over: Partial<TenantConfigSnapshot["settings"
   version: 1,
   settings: { ...defaultSettings("Acme"), ...over },
   topics,
+  rules: [],
+  overrides: [],
 });
 
 const result = (over: Partial<ClassifierResult> = {}): ClassifierResult => ({
@@ -32,6 +35,9 @@ const result = (over: Partial<ClassifierResult> = {}): ClassifierResult => ({
   errors: [],
   cached: false,
   latencyMs: 1,
+  calls: 0,
+  chunks: 1,
+  truncated: false,
   ...over,
 });
 

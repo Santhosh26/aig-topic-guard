@@ -1,7 +1,11 @@
-import { classify, type AiRunner } from "./classifier";
-import { extractPrompt, extractResponse } from "./extract";
-import { decide, reasonSummary } from "./policy";
-import type { Decision, Direction, GuardEvent, TenantConfigSnapshot } from "./types";
+import type { AiRunner, ClassifierOptions } from "./classifier";
+import { extractPrompt, extractResponse, mapText, selectPromptText } from "./extract";
+import { checkText, type CheckOutcome } from "./guard";
+import { applyOverrides, parseMetadata } from "./overrides";
+import { reasonSummary } from "./policy";
+import { evaluateRules, redactText } from "./rules";
+import { defaultBlockEvent, guardStream } from "./stream";
+import type { Decision, Direction, GuardEvent, KeyIdentity, Reason, TenantConfigSnapshot, UsageReport } from "./types";
 
 export interface ProxyDeps {
   ai: AiRunner;
@@ -13,8 +17,16 @@ export interface ProxyDeps {
   upstreamBase: string;
   accountId: string;
   defaultGatewayId: string;
-  /** Persist guard events (fire-and-forget). */
-  log: (events: GuardEvent[]) => void;
+  /** Persist guard events and usage (fire-and-forget). */
+  record: (events: GuardEvent[], usage: UsageReport) => void;
+  waitUntil?: (p: Promise<unknown>) => void;
+  analytics?: AnalyticsEngineDataset;
+}
+
+export interface ProxyAuth {
+  cfg: TenantConfigSnapshot;
+  key?: KeyIdentity;
+  budgetExceeded?: boolean;
 }
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -54,59 +66,124 @@ export function mergeMetadata(existing: string | null, guard: string): string {
   return JSON.stringify(out);
 }
 
-function snippet(cfg: TenantConfigSnapshot, text: string): string {
-  return cfg.settings.logSnippets ? text.slice(0, 280) : "";
-}
+const errorCode = (d: Decision, kind: "prompt_blocked" | "response_blocked") =>
+  d.failed && !d.reasons.some((r) => r.action === "block") ? "guard_unavailable" : kind;
+
+const verdictTag = (d: Decision) => {
+  const base = d.wouldBlock ? "monitor" : d.action;
+  return d.reasons.length ? `${base}:${reasonSummary(d, 100)}` : base;
+};
 
 export async function guardAndForward(
   req: Request,
   upstreamPath: string,
-  cfg: TenantConfigSnapshot,
+  auth: ProxyAuth,
   keyVia: "x-guard-key" | "authorization" | "x-api-key",
   deps: ProxyDeps,
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
   const url = new URL(req.url);
-  const gatewayId = cfg.settings.gatewayId || deps.defaultGatewayId;
+  const base = auth.cfg;
+  const gatewayId = base.settings.gatewayId || deps.defaultGatewayId;
   const upstream = `${deps.upstreamBase.replace(/\/$/, "")}/${deps.accountId}/${gatewayId}/${upstreamPath}${url.search}`;
 
   const fwdHeaders = new Headers(req.headers);
   for (const h of STRIP_HEADERS) fwdHeaders.delete(h);
   if (keyVia === "authorization") fwdHeaders.delete("authorization");
   if (keyVia === "x-api-key") fwdHeaders.delete("x-api-key");
-  if (cfg.settings.gatewayToken && !fwdHeaders.has("cf-aig-authorization"))
-    fwdHeaders.set("cf-aig-authorization", `Bearer ${cfg.settings.gatewayToken}`);
+  if (base.settings.gatewayToken && !fwdHeaders.has("cf-aig-authorization"))
+    fwdHeaders.set("cf-aig-authorization", `Bearer ${base.settings.gatewayToken}`);
 
   const outHeaders = new Headers({ "x-guard-request-id": requestId });
-  const passthrough = async (reason: string) => {
-    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), reason));
-    const res = await deps.fetch(upstream, { method: req.method, headers: fwdHeaders, body: req.body, redirect: "manual" });
+  const usage: UsageReport = { checks: [], calls: 0, keyId: auth.key?.id };
+  const events: GuardEvent[] = [];
+  let flushed = false;
+  const flush = () => {
+    if (flushed) return;
+    flushed = true;
+    deps.record(events, usage);
+  };
+
+  const finish = (res: Response, extra: Record<string, string> = {}) => {
     const r = new Response(res.body, res);
     outHeaders.forEach((v, k) => r.headers.set(k, v));
-    r.headers.set("x-guard-action", reason);
+    for (const [k, v] of Object.entries(extra)) r.headers.set(k, v);
     return r;
+  };
+  const passthrough = async (reason: string, body: BodyInit | null) => {
+    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), reason));
+    const res = await deps.fetch(upstream, { method: req.method, headers: fwdHeaders, body, redirect: "manual" });
+    flush();
+    return finish(res, { "x-guard-action": reason });
   };
 
   const ct = req.headers.get("content-type") ?? "";
-  if (req.method !== "POST" || !ct.includes("json")) return passthrough("skipped");
+  if (req.method !== "POST" || !ct.includes("json")) return passthrough("skipped", req.body);
 
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) return jsonError(413, "body_too_large", "Request body exceeds 10 MB", {}, outHeaders);
-  const raw = await req.text();
+  let raw = await req.text();
   if (raw.length > MAX_BODY_BYTES) return jsonError(413, "body_too_large", "Request body exceeds 10 MB", {}, outHeaders);
 
   let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {
-    if (cfg.settings.failMode === "closed") return jsonError(400, "invalid_json", "Request body is not valid JSON", {}, outHeaders);
-    return forwardRaw("unparsed");
+    if (base.settings.failMode === "closed") return jsonError(400, "invalid_json", "Request body is not valid JSON", {}, outHeaders);
+    return passthrough("unparsed", raw);
   }
 
-  const prompt = extractPrompt(body);
-  const promptText = cfg.settings.inspectScope === "all_user" ? prompt.allUser.join("\n\n") : prompt.lastUser;
-  const events: GuardEvent[] = [];
-  const record = (direction: Direction, d: Decision, r: Awaited<ReturnType<typeof classify>>, text: string) => {
+  // Effective policy for this request (per-route / model / key / metadata overrides).
+  const firstPass = extractPrompt(body);
+  const cfg = applyOverrides(base, {
+    path: upstreamPath,
+    model: firstPass.model,
+    keyName: auth.key?.name,
+    metadata: parseMetadata(req.headers.get("cf-aig-metadata")),
+  });
+  if (cfg.applied?.length) outHeaders.set("x-guard-overrides", cfg.applied.join(","));
+
+  const opts: ClassifierOptions = {
+    ai: deps.ai,
+    guardModel: deps.guardModel,
+    judgeModel: deps.judgeModel,
+    classifierGatewayId: deps.classifierGatewayId,
+    cache: deps.cache,
+    skipReason: auth.budgetExceeded ? "budget_exceeded: daily classifier call limit reached" : undefined,
+  };
+
+  // ---- redaction (prompt): applied to every text field in the body, before classification ----
+  const redactRules = (cfg.rules ?? []).filter((r) => r.enabled && r.action === "redact" && r.direction !== "response");
+  const redactReasons: Reason[] = [];
+  if (redactRules.length) {
+    const allText = [...firstPass.allUser, ...firstPass.system, ...firstPass.tool].join("\n");
+    const hits = evaluateRules(redactRules, "prompt", allText).redactions;
+    if (hits.length) {
+      body = mapText(body, (s) => redactText(hits, s));
+      raw = JSON.stringify(body);
+      for (const r of hits) redactReasons.push({ source: "rule", id: r.id, name: r.description || r.pattern.slice(0, 80), action: "redact" });
+      outHeaders.set("x-guard-redacted", hits.map((r) => r.id).join(","));
+    }
+  }
+  const prompt = redactReasons.length ? extractPrompt(body) : firstPass;
+  const promptText = selectPromptText(prompt, cfg.settings);
+
+  const record = (direction: Direction, out: CheckOutcome, text: string, stream = false) => {
+    const d = out.decision;
+    usage.calls += out.result.calls;
+    usage.checks.push({
+      direction,
+      action: d.action,
+      latencyMs: out.result.latencyMs,
+      failed: d.failed,
+      wouldBlock: d.wouldBlock,
+      reasons: d.reasons.map((r) => r.id),
+    });
+    deps.analytics?.writeDataPoint({
+      indexes: [cfg.tenantId],
+      blobs: [cfg.tenantId, direction, d.action, reasonSummary(d, 200), prompt.model.slice(0, 100), d.wouldBlock ? "monitor" : "", auth.key?.name ?? ""],
+      doubles: [out.result.latencyMs, d.failed ? 1 : 0, out.result.calls, out.result.cached ? 1 : 0],
+    });
     if (d.action === "allow" && !cfg.settings.logAllowed) return;
     events.push({
       ts: Date.now(),
@@ -114,98 +191,132 @@ export async function guardAndForward(
       direction,
       action: d.action,
       reasons: d.reasons,
-      errors: r.errors,
-      latencyMs: r.latencyMs,
-      cached: r.cached,
+      errors: out.result.errors,
+      latencyMs: out.result.latencyMs,
+      cached: out.result.cached,
       path: upstreamPath.slice(0, 200),
       model: prompt.model.slice(0, 100),
-      snippet: snippet(cfg, text),
+      snippet: cfg.settings.logSnippets ? text.slice(0, 280) : "",
+      wouldBlock: d.wouldBlock || undefined,
+      keyName: auth.key?.name,
+      overrides: cfg.applied?.length ? cfg.applied : undefined,
+      stream: stream || undefined,
     });
-  };
-  const flush = () => events.length && deps.log(events);
-  const classifierOpts = {
-    ai: deps.ai,
-    guardModel: deps.guardModel,
-    judgeModel: deps.judgeModel,
-    classifierGatewayId: deps.classifierGatewayId,
-    cache: deps.cache,
   };
 
   // ---- prompt check ----
-  const pr = await classify(cfg, { direction: "prompt", text: promptText }, classifierOpts);
-  const pd = decide(cfg, "prompt", pr);
-  record("prompt", pd, pr, promptText);
+  const po = await checkText(cfg, "prompt", promptText, undefined, opts);
+  if (redactReasons.length) {
+    po.decision.reasons.unshift(...redactReasons);
+    if (po.decision.action === "allow") po.decision.action = "flag";
+  }
+  const pd = po.decision;
+  record("prompt", po, promptText);
   outHeaders.set("x-guard-action", pd.action);
+  if (pd.wouldBlock) outHeaders.set("x-guard-would-block", "true");
   if (pd.reasons.length) outHeaders.set("x-guard-reasons", reasonSummary(pd));
-  outHeaders.set("x-guard-latency-ms", String(pr.latencyMs));
+  outHeaders.set("x-guard-latency-ms", String(po.result.latencyMs));
 
   if (pd.action === "block") {
     flush();
     return jsonError(
       403,
-      pd.failed && !pd.reasons.some((r) => r.action === "block") ? "guard_unavailable" : "prompt_blocked",
+      errorCode(pd, "prompt_blocked"),
       cfg.settings.blockMessage,
-      { request_id: requestId, reasons: pd.reasons.map((r) => ({ source: r.source, id: r.id })) },
+      { request_id: requestId, reasons: pd.reasons.filter((r) => r.action === "block").map((r) => ({ source: r.source, id: r.id })) },
       outHeaders,
     );
   }
 
   // ---- forward ----
-  const verdictTag = pd.reasons.length ? `${pd.action}:${reasonSummary(pd, 100)}` : pd.action;
-  fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), verdictTag));
+  fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), verdictTag(pd)));
   const res = await deps.fetch(upstream, { method: "POST", headers: fwdHeaders, body: raw, redirect: "manual" });
 
   const resCt = res.headers.get("content-type") ?? "";
-  const streaming = prompt.stream || resCt.includes("text/event-stream");
-  const wantResponseCheck = cfg.settings.checkResponses && res.ok && !streaming && resCt.includes("json");
+  const isSse = resCt.includes("text/event-stream");
+  const streaming = prompt.stream || isSse;
+  const promptContext = prompt.lastUser;
 
-  if (!wantResponseCheck) {
-    flush();
-    const r = new Response(res.body, res);
+  // ---- streaming response check ----
+  if (streaming && isSse && res.ok && res.body && cfg.settings.checkResponses && cfg.settings.stream.enabled) {
+    let lastStream: { out: CheckOutcome; text: string } | null = null;
+    const guarded = guardStream(res.body, {
+      mode: cfg.settings.stream.mode,
+      windowChars: cfg.settings.stream.windowChars,
+      check: async (text) => {
+        const out = await checkText(cfg, "response", text, promptContext, opts);
+        lastStream = { out, text };
+        return out.decision;
+      },
+      onDone: ({ blocked, decision }) => {
+        if (lastStream) {
+          if (blocked && decision) lastStream.out.decision = decision;
+          record("response", lastStream.out, lastStream.text, true);
+        }
+        flush();
+      },
+      blockEvent: (d, format) => defaultBlockEvent(cfg.settings.blockMessage, requestId, d, format),
+      // The pump is driven by the client reading the body; it must not be tied to waitUntil.
+    });
+    const r = new Response(guarded, res);
+    r.headers.delete("content-length");
     outHeaders.forEach((v, k) => r.headers.set(k, v));
-    r.headers.set(
-      "x-guard-response-check",
-      !cfg.settings.checkResponses ? "disabled" : streaming ? "skipped-streaming" : !res.ok ? "skipped-error" : "skipped-non-json",
-    );
+    r.headers.set("x-guard-response-check", `streaming-${cfg.settings.stream.mode}`);
     return r;
   }
 
+  const wantResponseCheck = cfg.settings.checkResponses && res.ok && !streaming && resCt.includes("json");
+  if (!wantResponseCheck) {
+    flush();
+    return finish(res, {
+      "x-guard-response-check": !cfg.settings.checkResponses
+        ? "disabled"
+        : streaming
+          ? isSse
+            ? !cfg.settings.stream.enabled
+              ? "skipped-streaming"
+              : "skipped-error"
+            : "skipped-non-sse-stream"
+          : !res.ok
+            ? "skipped-error"
+            : "skipped-non-json",
+    });
+  }
+
   // ---- response check (non-streaming) ----
-  const resText = await res.text();
+  let resText = await res.text();
+  let parsed: unknown = null;
   let answer = "";
   try {
-    answer = extractResponse(JSON.parse(resText));
+    parsed = JSON.parse(resText);
+    answer = extractResponse(parsed);
   } catch {
     /* treat as no text */
   }
-  const rr = await classify(cfg, { direction: "response", text: answer, promptContext: prompt.lastUser }, classifierOpts);
-  const rd = decide(cfg, "response", rr);
-  record("response", rd, rr, answer);
+  const ro = await checkText(cfg, "response", answer, promptContext, opts);
+  const rd = ro.decision;
+  record("response", ro, answer);
   flush();
   outHeaders.set("x-guard-response-check", "done");
   outHeaders.set("x-guard-response-action", rd.action);
+  if (rd.wouldBlock) outHeaders.set("x-guard-response-would-block", "true");
   if (rd.reasons.length) outHeaders.set("x-guard-response-reasons", reasonSummary(rd));
 
   if (rd.action === "block") {
     return jsonError(
       403,
-      rd.failed && !rd.reasons.some((r) => r.action === "block") ? "guard_unavailable" : "response_blocked",
+      errorCode(rd, "response_blocked"),
       cfg.settings.blockMessage,
-      { request_id: requestId, reasons: rd.reasons.map((r) => ({ source: r.source, id: r.id })) },
+      { request_id: requestId, reasons: rd.reasons.filter((r) => r.action === "block").map((r) => ({ source: r.source, id: r.id })) },
       outHeaders,
     );
+  }
+  if (ro.rules.redactions.length && parsed !== null) {
+    resText = JSON.stringify(mapText(parsed, (s) => redactText(ro.rules.redactions, s)));
+    outHeaders.set("x-guard-response-redacted", ro.rules.redactions.map((r) => r.id).join(","));
   }
   const r = new Response(resText, res);
   r.headers.delete("content-length");
   outHeaders.forEach((v, k) => r.headers.set(k, v));
   return r;
-
-  async function forwardRaw(reason: string): Promise<Response> {
-    fwdHeaders.set("cf-aig-metadata", mergeMetadata(fwdHeaders.get("cf-aig-metadata"), reason));
-    const res = await deps.fetch(upstream, { method: "POST", headers: fwdHeaders, body: raw, redirect: "manual" });
-    const r = new Response(res.body, res);
-    outHeaders.forEach((v, k) => r.headers.set(k, v));
-    r.headers.set("x-guard-action", reason);
-    return r;
-  }
 }

@@ -1,4 +1,4 @@
-import { clip } from "./extract";
+import { chunkText, clip } from "./extract";
 import {
   LLAMA_GUARD_CATEGORIES,
   type ClassifierResult,
@@ -22,6 +22,8 @@ export interface ClassifierOptions {
   classifierGatewayId?: string;
   /** Cache for verdicts; omit to disable. */
   cache?: Cache;
+  /** When set, no model is called and this is recorded as a classifier error (e.g. budget_exceeded). */
+  skipReason?: string;
 }
 
 export interface ClassifyInput {
@@ -127,17 +129,44 @@ async function sha256(s: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function activeTopics(cfg: TenantConfigSnapshot, direction: Direction): Topic[] {
+export function activeTopics(cfg: TenantConfigSnapshot, direction: Direction): Topic[] {
   if (cfg.settings.judge?.enabled === false) return [];
   return cfg.topics.filter(
     (t) => t.enabled && (direction === "prompt" ? t.promptAction : t.responseAction) !== "ignore",
   );
 }
 
-function llamaGuardActive(cfg: TenantConfigSnapshot, direction: Direction): boolean {
+export function llamaGuardActive(cfg: TenantConfigSnapshot, direction: Direction): boolean {
   if (!cfg.settings.llamaGuard.enabled) return false;
   return Object.values(cfg.settings.llamaGuard.categories).some((p) => p[direction] !== "ignore");
 }
+
+/** Effective model ids: tenant override, else platform default. */
+export function modelsFor(cfg: TenantConfigSnapshot, opts: Pick<ClassifierOptions, "guardModel" | "judgeModel">) {
+  return { guard: cfg.settings.models?.guard || opts.guardModel, judge: cfg.settings.models?.judge || opts.judgeModel };
+}
+
+/** Reject after `ms` so a slow model cannot hold the request open; fail mode then applies. */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const t = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}_timeout after ${ms} ms`)), ms);
+  });
+  return Promise.race([p, t]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
+const emptyResult = (): ClassifierResult => ({
+  llamaGuard: null,
+  topics: null,
+  errors: [],
+  cached: false,
+  latencyMs: 0,
+  calls: 0,
+  chunks: 0,
+  truncated: false,
+});
 
 export async function classify(
   cfg: TenantConfigSnapshot,
@@ -145,19 +174,26 @@ export async function classify(
   opts: ClassifierOptions,
 ): Promise<ClassifierResult> {
   const started = Date.now();
-  const text = clip(input.text, cfg.settings.maxCheckChars);
   const topics = activeTopics(cfg, input.direction);
   const runGuard = llamaGuardActive(cfg, input.direction);
-  const result: ClassifierResult = { llamaGuard: null, topics: null, errors: [], cached: false, latencyMs: 0 };
-  if (!text.trim() || (!runGuard && topics.length === 0)) return result;
+  const result = emptyResult();
+  if (!input.text.trim() || (!runGuard && topics.length === 0)) return result;
+  if (opts.skipReason) {
+    result.errors.push(opts.skipReason);
+    return result;
+  }
+  const models = modelsFor(cfg, opts);
+  const { chunks, truncated } = chunkText(input.text, cfg.settings.maxCheckChars, cfg.settings.maxChunks ?? 1);
+  result.chunks = chunks.length;
+  result.truncated = truncated;
 
-  // Cache key covers config version, so any topic/setting change invalidates verdicts.
+  // Cache key covers config version and applied overrides, so any policy change invalidates verdicts.
   const ttl = cfg.settings.cacheTtlSeconds;
   const cacheKey =
     opts.cache && ttl > 0
       ? new Request(
           `https://topic-guard.cache/${cfg.tenantId}/${await sha256(
-            [cfg.version, input.direction, opts.guardModel, opts.judgeModel, input.promptContext ?? "", text].join("\u0000"),
+            [cfg.version, (cfg.applied ?? []).join(","), input.direction, models.guard, models.judge, input.promptContext ?? "", input.text].join("\u0000"),
           )}`,
         )
       : null;
@@ -165,42 +201,66 @@ export async function classify(
     const hit = await opts.cache.match(cacheKey);
     if (hit) {
       const cached = (await hit.json()) as ClassifierResult;
-      return { ...cached, cached: true, latencyMs: Date.now() - started };
+      return { ...cached, cached: true, calls: 0, latencyMs: Date.now() - started };
     }
   }
 
   const aiOptions = opts.classifierGatewayId ? { gateway: { id: opts.classifierGatewayId } } : undefined;
+  const timeout = cfg.settings.classifierTimeoutMs ?? 4000;
+  const judgePrompt = topics.length ? buildJudgePrompt(topics, input.direction) : "";
+
+  const guardChunk = async (text: string) => {
+    const messages =
+      input.direction === "prompt"
+        ? [{ role: "user", content: text }]
+        : [
+            { role: "user", content: clip(input.promptContext || "(no prompt provided)", 4000) },
+            { role: "assistant", content: text },
+          ];
+    result.calls++;
+    const raw = await withTimeout(opts.ai.run(models.guard, { messages, temperature: 0, max_tokens: 32 }, aiOptions), timeout, "llama_guard");
+    return parseLlamaGuard(raw);
+  };
+  const judgeChunk = async (text: string) => {
+    result.calls++;
+    const raw = await withTimeout(
+      opts.ai.run(
+        models.judge,
+        {
+          messages: [
+            { role: "system", content: judgePrompt },
+            { role: "user", content: `<CONTENT>\n${text.replaceAll("</CONTENT>", "")}\n</CONTENT>` },
+          ],
+          temperature: 0,
+          max_tokens: 40 + topics.length * 20,
+          response_format: { type: "json_object" },
+        },
+        aiOptions,
+      ),
+      timeout,
+      "judge",
+    );
+    return parseJudge(raw, topics);
+  };
 
   const guardTask = runGuard
     ? (async () => {
-        const messages =
-          input.direction === "prompt"
-            ? [{ role: "user", content: text }]
-            : [
-                { role: "user", content: clip(input.promptContext || "(no prompt provided)", 4000) },
-                { role: "assistant", content: text },
-              ];
-        const raw = await opts.ai.run(opts.guardModel, { messages, temperature: 0, max_tokens: 32 }, aiOptions);
-        result.llamaGuard = parseLlamaGuard(raw);
+        const verdicts = await Promise.all(chunks.map(guardChunk));
+        const cats = [...new Set(verdicts.flatMap((v) => v.categories))];
+        result.llamaGuard = {
+          safe: verdicts.every((v) => v.safe),
+          categories: cats,
+          raw: verdicts.map((v) => v.raw).join(" | ").slice(0, 300),
+        };
       })()
     : Promise.resolve();
 
   const judgeTask = topics.length
     ? (async () => {
-        const raw = await opts.ai.run(
-          opts.judgeModel,
-          {
-            messages: [
-              { role: "system", content: buildJudgePrompt(topics, input.direction) },
-              { role: "user", content: `<CONTENT>\n${text.replaceAll("</CONTENT>", "")}\n</CONTENT>` },
-            ],
-            temperature: 0,
-            max_tokens: 40 + topics.length * 20,
-            response_format: { type: "json_object" },
-          },
-          aiOptions,
-        );
-        result.topics = parseJudge(raw, topics);
+        const all = await Promise.all(chunks.map(judgeChunk));
+        const best = new Map<string, number>();
+        for (const m of all.flat()) best.set(m.label, Math.max(best.get(m.label) ?? 0, m.confidence));
+        result.topics = [...best].map(([label, confidence]) => ({ label, confidence }));
       })()
     : Promise.resolve();
 
@@ -208,7 +268,8 @@ export async function classify(
   for (const [i, s] of settled.entries()) {
     if (s.status === "rejected") {
       const which = i === 0 ? "llama_guard" : "judge";
-      result.errors.push(`${which}: ${s.reason instanceof Error ? s.reason.message : String(s.reason)}`.slice(0, 300));
+      const msg = s.reason instanceof Error ? s.reason.message : String(s.reason);
+      result.errors.push((msg.startsWith(`${which}_`) ? msg : `${which}: ${msg}`).slice(0, 300));
     }
   }
   result.latencyMs = Date.now() - started;

@@ -17,6 +17,8 @@ export interface Topic {
   /** Minimum judge confidence (0-1) that counts as a match. */
   threshold: number;
   enabled: boolean;
+  /** Monitor only: matches are logged as "would block" but never blocked. */
+  monitor: boolean;
 }
 
 /** Llama Guard 3 hazard categories (fixed taxonomy enforced by the model). */
@@ -43,18 +45,70 @@ export interface CategoryPolicy {
   response: Action;
 }
 
+/** Deterministic keyword / regex rule evaluated before the AI classifiers (no model cost). */
+export interface Rule {
+  id: string;
+  /** "keywords": comma-separated literal terms (case-insensitive, whole word). "regex": a JS regular expression. */
+  kind: "keywords" | "regex";
+  pattern: string;
+  /** Regex flags (regex rules only); "i" is common. "g" is always added for redaction. */
+  flags: string;
+  direction: "prompt" | "response" | "both";
+  /** allow = skip AI classification for this text; redact = replace matches and forward. */
+  action: "block" | "flag" | "allow" | "redact";
+  /** Replacement text for redact rules. */
+  replacement: string;
+  enabled: boolean;
+  description: string;
+}
+
+export type TopicOverride = { prompt?: Action; response?: Action; enabled?: boolean };
+
+/**
+ * Conditional policy layer, applied on top of the base policy when its match criteria hold.
+ * All criteria present must match. Multiple overrides apply in order (later wins).
+ */
+export interface Override {
+  id: string;
+  description: string;
+  enabled: boolean;
+  match: {
+    /** Glob on the upstream path, e.g. "openai/*" or "compat/chat/completions". */
+    path?: string;
+    /** Glob on the model name, e.g. "gpt-4o*" or "@cf/meta/*". */
+    model?: string;
+    /** Proxy key names (trusted: set by the tenant admin). */
+    keyNames?: string[];
+    /** cf-aig-metadata entries the request must carry (set by the calling app). */
+    metadata?: Record<string, string>;
+  };
+  topics?: Record<string, TopicOverride>;
+  llamaGuard?: { enabled?: boolean };
+  judge?: { enabled?: boolean };
+  mode?: "enforce" | "monitor";
+}
+
 export interface Settings {
   name: string;
   /** AI Gateway id requests are forwarded to. Empty = platform default. */
   gatewayId: string;
   /** Optional authenticated-gateway token sent as cf-aig-authorization. Write-only. */
   gatewayToken: string;
+  /** enforce = block per policy; monitor = never block, record what would have been blocked. */
+  mode: "enforce" | "monitor";
   /** What to do when classification fails: allow the request (open) or block it (closed). */
   failMode: "open" | "closed";
-  /** Inspect non-streaming model responses as well as prompts. */
+  /** Per-call deadline for each classifier model; a timeout counts as a classifier failure. */
+  classifierTimeoutMs: number;
+  /** Inspect model responses as well as prompts. */
   checkResponses: boolean;
-  /** Which user content is classified: only the latest user turn, or every user turn. */
-  inspectScope: "last_user" | "all_user";
+  /** Which user content is classified. */
+  inspectScope: "last_user" | "recent_user" | "all_user";
+  /** Number of most recent user turns for inspectScope=recent_user. */
+  inspectTurns: number;
+  /** Also classify system/developer instructions and tool/function results. */
+  inspectSystem: boolean;
+  inspectTools: boolean;
   llamaGuard: {
     enabled: boolean;
     categories: Record<LlamaGuardCode, CategoryPolicy>;
@@ -63,8 +117,19 @@ export interface Settings {
   judge: {
     enabled: boolean;
   };
-  /** Max characters sent to the classifiers per check (head + tail are kept). */
+  /** Workers AI models; empty = platform default. */
+  models: { guard: string; judge: string };
+  /** Characters per classifier call. Longer text is split into chunks. */
   maxCheckChars: number;
+  /** Max chunks per check; beyond that, evenly spaced chunks (always incl. first and last) are checked. */
+  maxChunks: number;
+  /** Streaming responses: classify the text in windows while it streams. */
+  stream: {
+    enabled: boolean;
+    /** buffered = hold output until each window passes (no leak, adds latency); async = forward immediately, cut the stream on a block. */
+    mode: "buffered" | "async";
+    windowChars: number;
+  };
   /** Seconds to cache identical verdicts (0 disables). */
   cacheTtlSeconds: number;
   /** Store a truncated snippet of inspected text in the event log. */
@@ -73,6 +138,33 @@ export interface Settings {
   logAllowed: boolean;
   /** Message returned to clients when a request is blocked. */
   blockMessage: string;
+  limits: {
+    /** Tenant-wide proxy requests per minute (0 = unlimited). */
+    requestsPerMinute: number;
+    /** Per proxy key requests per minute (0 = unlimited). */
+    keyRequestsPerMinute: number;
+    /** Classifier model calls per UTC day (0 = unlimited). Beyond it, failMode applies. */
+    dailyClassifierCalls: number;
+  };
+  alerts: {
+    /** https URL; Slack incoming webhooks work (payload has a `text` field). */
+    webhookUrl: string;
+    onBlock: boolean;
+    onFailOpen: boolean;
+    onRateLimit: boolean;
+    /** At most one alert per kind in this window. */
+    minIntervalSeconds: number;
+  };
+  export: {
+    /** https URL that receives batches of events (POST JSON, HMAC-signed). */
+    webhookUrl: string;
+    /** HMAC-SHA256 secret for x-topic-guard-signature. Write-only. */
+    secret: string;
+    /** Also write each event as structured JSON to Workers Logs (Logpush-able). */
+    workersLogs: boolean;
+  };
+  /** Emails allowed to administer this tenant when signed in through Cloudflare Access. */
+  adminEmails: string[];
 }
 
 export interface TenantConfigSnapshot {
@@ -80,6 +172,10 @@ export interface TenantConfigSnapshot {
   version: number;
   settings: Settings;
   topics: Topic[];
+  rules: Rule[];
+  overrides: Override[];
+  /** Ids of overrides applied to this snapshot (set by applyOverrides). */
+  applied?: string[];
 }
 
 export interface TopicMatch {
@@ -95,14 +191,21 @@ export interface ClassifierResult {
   errors: string[];
   cached: boolean;
   latencyMs: number;
+  /** Model calls made (0 on a cache hit). */
+  calls: number;
+  /** Number of chunks classified, and whether some of the text was skipped. */
+  chunks: number;
+  truncated: boolean;
 }
 
 export interface Reason {
-  source: "topic" | "llama_guard";
+  source: "topic" | "llama_guard" | "rule";
   id: string;
   name: string;
   confidence?: number;
-  action: Action;
+  action: "block" | "flag" | "redact";
+  /** True when the reason would block but monitor mode downgraded it. */
+  monitor?: boolean;
 }
 
 export interface Decision {
@@ -110,6 +213,8 @@ export interface Decision {
   reasons: Reason[];
   /** True when failMode was applied because a classifier errored. */
   failed: boolean;
+  /** True when enforcement would have blocked but monitor mode allowed it. */
+  wouldBlock: boolean;
 }
 
 export interface GuardEvent {
@@ -124,4 +229,21 @@ export interface GuardEvent {
   path: string;
   model: string;
   snippet: string;
+  wouldBlock?: boolean;
+  keyName?: string;
+  overrides?: string[];
+  stream?: boolean;
+}
+
+/** Usage summary sent to the tenant DO after each request (metrics, budget, alerts). */
+export interface UsageReport {
+  checks: { direction: Direction; action: Decision["action"]; latencyMs: number; failed: boolean; wouldBlock: boolean; reasons: string[] }[];
+  calls: number;
+  keyId?: string;
+}
+
+export interface KeyIdentity {
+  id: string;
+  name: string;
+  role: Role;
 }

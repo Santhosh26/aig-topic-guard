@@ -23,6 +23,12 @@
     "UPSTREAM_BASE": "https://upstream.test/v1",
     "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
     "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
-    "CLASSIFIER_GATEWAY_ID": ""
+    "CLASSIFIER_GATEWAY_ID": "",
+    "ADMIN_AUTH": "both",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    "ACCESS_PLATFORM_ADMINS": "",
+    "CONFIG_CACHE_MS": "0",
+    "ALERT_WEBHOOK_URL": ""
   }
 }
