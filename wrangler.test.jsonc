@@ -1,0 +1,28 @@
+// Test-only config: identical to wrangler.jsonc minus the remote Workers AI binding.
+// Tests inject a deterministic fake AI so they run offline and for free.
+{
+  "name": "aig-topic-guard-test",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/gateway/*", "/healthz", "/"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "TENANT", "class_name": "TenantConfig" },
+      { "name": "REGISTRY", "class_name": "TenantRegistry" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TenantConfig", "TenantRegistry"] }],
+  "vars": {
+    "GATEWAY_ACCOUNT_ID": "test-account",
+    "DEFAULT_GATEWAY_ID": "default",
+    "UPSTREAM_BASE": "https://upstream.test/v1",
+    "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
+    "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
+    "CLASSIFIER_GATEWAY_ID": ""
+  }
+}

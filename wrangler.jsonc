@@ -1,0 +1,67 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aig-topic-guard",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+
+  // Workers AI: Llama Guard 3 8B (S1-S14) + Llama 3.1 8B judge (custom topics)
+  "ai": { "binding": "AI" },
+
+  // Admin UI is served from static assets; API and proxy paths run the Worker first.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/gateway/*", "/healthz", "/"]
+  },
+
+  "durable_objects": {
+    "bindings": [
+      { "name": "TENANT", "class_name": "TenantConfig" },
+      { "name": "REGISTRY", "class_name": "TenantRegistry" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TenantConfig", "TenantRegistry"] }],
+
+  "vars": {
+    // Account that owns the AI Gateway(s) requests are forwarded to.
+    "GATEWAY_ACCOUNT_ID": "75e9c0f2f8195fc7acfc424a3bee313e",
+    // Used when a tenant has no gatewayId of its own.
+    "DEFAULT_GATEWAY_ID": "default",
+    "UPSTREAM_BASE": "https://gateway.ai.cloudflare.com/v1",
+    "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
+    "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
+    // Optional: route the guard's own Workers AI calls through this AI Gateway for logging ("" = direct).
+    "CLASSIFIER_GATEWAY_ID": ""
+  },
+
+  // Secrets (set with `wrangler secret put`):
+  //   ADMIN_TOKEN - platform admin token (create/delete tenants, full access)
+
+  "env": {
+    "staging": {
+      "name": "aig-topic-guard-staging",
+      "ai": { "binding": "AI" },
+      "assets": {
+        "directory": "./public",
+        "binding": "ASSETS",
+        "run_worker_first": ["/api/*", "/gateway/*", "/healthz", "/"]
+      },
+      "durable_objects": {
+        "bindings": [
+          { "name": "TENANT", "class_name": "TenantConfig" },
+          { "name": "REGISTRY", "class_name": "TenantRegistry" }
+        ]
+      },
+      "vars": {
+        "GATEWAY_ACCOUNT_ID": "75e9c0f2f8195fc7acfc424a3bee313e",
+        "DEFAULT_GATEWAY_ID": "default",
+        "UPSTREAM_BASE": "https://gateway.ai.cloudflare.com/v1",
+        "GUARD_MODEL": "@cf/meta/llama-guard-3-8b",
+        "JUDGE_MODEL": "@cf/meta/llama-3.1-8b-instruct-fast",
+        "CLASSIFIER_GATEWAY_ID": ""
+      }
+    }
+  }
+}

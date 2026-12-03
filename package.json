@@ -1,0 +1,24 @@
+{
+  "name": "aig-topic-guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Custom topic guardrails for Cloudflare AI Gateway: Llama Guard 3 8B safety categories plus tenant-defined custom topics, enforced by a Worker in front of AI Gateway.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:staging": "wrangler deploy --env staging",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "node scripts/smoke.mjs",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.170.0"
+  }
+}
